@@ -13,11 +13,15 @@
 ├── core/
 │   ├── __init__.py         # 包标识
 │   ├── retriever.py        # 知识库加载 + 字符级 2-gram 相关度检索
-│   └── llm.py              # 调用 MaaS 大模型（含 mock 模式）
-├── knowledge/              # 知识库目录（3 个示例通知）
-│   ├── math_modeling.txt
-│   ├── baoyan_policy.txt
-│   └── scholarship.txt
+│   ├── llm.py              # 调用 MaaS 大模型（校内问答 + 联网科普摘要）
+│   └── web_search.py       # 联网搜索（博查 Web Search，赛事科普用）
+├── knowledge/              # 知识库目录（校内通知与竞赛清单）
+│   ├── 01-外语能力提升资助.txt
+│   ├── 02-国家助学金评审.txt
+│   ├── 03-心资赋能培养计划.txt
+│   ├── 04-经济关注对象认定.txt
+│   ├── 05-学科竞赛管理办法.txt
+│   └── 06-学科竞赛体系清单.txt
 ├── .env.example            # 环境变量模板
 ├── .gitignore              # 忽略 .env 与 __pycache__
 ├── requirements.txt        # 依赖清单
@@ -35,7 +39,7 @@ python3 -m pip install -r requirements.txt
 > 提示：若下载较慢，可加国内镜像，例如：
 > `python3 -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple`
 
-## 二、配置（可选，不配也能跑）
+## 二、配置
 
 复制环境变量模板为 `.env`：
 
@@ -52,8 +56,23 @@ cp .env.example .env
 | `MAAS_MODEL` | 模型名称，如 `deepseek-v3` |
 | `MAAS_TIMEOUT` | 请求超时时间（秒），可选，默认 60 |
 
-> **mock 模式**：如果上述配置未填写完整，程序会自动进入 mock 模式——用检索到的片段拼接一个示例回答，
-> 保证没有密钥也能完整跑通“输入问题 → 检索 → 回答 → 展示引用”的整条链路。
+> **已关闭 mock 模式**：MaaS 三项配置未填写完整时，程序会提示未配置、无法生成回答，不再用假回答兜底。
+
+### 联网科普（可选）
+
+应用支持“校内知识库 + 联网赛事科普”双层问答：
+- **校内依据**：竞赛等级、认定、加分、支持政策等，只以本地知识库为准，优先展示并引用校内通知；
+- **联网科普**：赛事介绍、参赛对象、比赛形式、背景等，由联网搜索补充，来源单独列出。
+
+若要启用联网科普，在上面的 `.env` 中额外配置：
+
+| 变量 | 说明 |
+| --- | --- |
+| `BOCHA_API_KEY` | 博查 Web Search API 密钥（到 https://open.bochaai.com 登录控制台创建获取） |
+
+> 联网接口：`POST https://api.bocha.cn/v1/web-search`，请求体含 `query` / `summary=true` / `freshness=noLimit` / `count=5`，鉴权方式为 `Authorization: Bearer <BOCHA_API_KEY>`。
+
+未配置该 Key 时：侧边栏会提示“联网科普暂不可用”，仅展示校内知识库答案；配置后侧边栏“联网科普”开关默认开启，可按需关闭。联网失败时自动降级，不影响校内依据展示。
 
 `.env` 已写入 `.gitignore`，不会被提交到 Git。
 

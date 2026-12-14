@@ -7,11 +7,12 @@
     streamlit run app.py --server.address 0.0.0.0 --server.port 8501
 """
 
+import html
 import re
 
 import streamlit as st
 
-from core import llm, retriever
+from core import llm, retriever, web_search
 
 
 # 页面基础配置（深色、居中、低调图标）
@@ -164,6 +165,13 @@ h1, h2, h3, h4, h5, h6 { color: #ededed !important; font-weight: 600 !important;
     border-radius: 6px !important; color: #dcdcdc !important;
 }
 
+/* 分区小标题：校内依据 / 联网科普 */
+.section-label {
+    font-size: .8rem; color: #7f9db8; letter-spacing: .6px; font-weight: 600;
+    margin: 1.15rem 0 .55rem 0; padding-bottom: .35rem;
+    border-bottom: 1px solid #1e1e1e;
+}
+
 /* 首次进入引导语 */
 .guide {
     color: #8a8a8a; font-size: .92rem; line-height: 1.7;
@@ -248,6 +256,74 @@ def _render_knowledge_list(documents) -> None:
     st.markdown("".join(parts), unsafe_allow_html=True)
 
 
+# 赛事科普意图关键词（含这些词才考虑联网补充）
+_WEB_STRONG = [
+    "介绍", "简介", "含金量", "考什么", "怎么准备", "如何准备", "参赛对象",
+    "比赛形式", "背景", "科普", "有什么用", "价值", "怎么样", "怎么参加",
+    "赛制", "规则", "官网", "是什么比赛", "是啥", "干什么",
+]
+# 校内政策类关键词：出现时说明更偏“等级/认定”而非“科普”，避免误触发联网
+_POLICY_WORDS = [
+    "等级", "级别", "认定", "加分", "资助", "支持", "政策", "评奖",
+    "分为", "几类", "a类", "b类", "c类", "培育", "保研",
+]
+
+
+def _needs_web_intro(text: str) -> bool:
+    """是否需要联网做赛事科普。
+
+    规则：
+    - 出现明确的赛事科普词（介绍/参赛对象/比赛形式/含金量…）直接联网；
+    - “是什么”后不接“等级/级别”的独立科普提问（如“蓝桥杯是什么？”）也联网，
+      这样“蓝桥杯是什么？在吉林大学是什么等级？”这类复合问题能同时出校内等级与联网科普；
+    - “是什么等级/级别”“什么是×政策”这类纯认定/政策问题不联网，只在校内依据中回答。
+    """
+    q = (text or "").strip().lower()
+    if not q:
+        return False
+    if any(w.lower() in q for w in _WEB_STRONG):
+        return True
+    if re.search(r"是什么\s*(?!等级|级别)", q):
+        return True
+    if "什么是" in q or "是啥" in q:
+        return not any(w.lower() in q for w in _POLICY_WORDS)
+    return False
+
+
+def _extract_competition_name(text: str) -> str:
+    """从提问里粗提赛事名称，用作联网搜索词（如“蓝桥杯是什么”→“蓝桥杯”）。"""
+    cleaned = re.sub(
+        r"在吉林大学|吉林大学|是什么比赛|是什么|什么是|是啥|有哪些|怎么样|含金量|"
+        r"考什么|怎么准备|如何准备|参赛对象|比赛形式|介绍|简介|科普一下|科普|"
+        r"吗|呢|的?等级|级别|认定|加分|，|,|。|？|\?",
+        "",
+        text or "",
+    )
+    cleaned = cleaned.strip()
+    return cleaned or (text or "").strip()
+
+
+def _render_web_sources(results) -> None:
+    """渲染联网来源：网页标题 + 链接（标题、链接均做转义）。"""
+    if not results:
+        return
+    parts = ['<div class="sources"><span class="src-label">联网来源</span>']
+    for item in results:
+        url = (item.get("url") or "").strip()
+        title = (item.get("title") or url or "").strip()
+        safe_title = html.escape(title, quote=True)
+        if url:
+            safe_url = html.escape(url, quote=True)
+            parts.append(
+                f'<div class="source-line"><a href="{safe_url}" target="_blank" '
+                f'rel="noopener">{safe_title}</a></div>'
+            )
+        else:
+            parts.append(f'<div class="source-line">{safe_title}</div>')
+    parts.append("</div>")
+    st.markdown("".join(parts), unsafe_allow_html=True)
+
+
 def main() -> None:
     # 头部：纯文字标题 + 简短副标题，无 banner 大图
     st.markdown('<div class="app-title">新生向导 · 校园信息问答</div>', unsafe_allow_html=True)
@@ -260,6 +336,13 @@ def main() -> None:
     if not documents:
         st.error("知识库为空：请检查 knowledge/ 目录下是否存在 .txt 通知文件。")
         return
+
+    # 侧边栏：联网科普开关（默认开启；未配置 Key 时提示不可用）
+    with st.sidebar:
+        st.markdown("#### 设置")
+        web_intro_enabled = st.toggle("联网科普", value=True)
+        if not web_search.is_configured():
+            st.caption("联网科普暂不可用：未配置 BOCHA_API_KEY")
 
     with st.form("ask_form"):
         question = st.text_area(
@@ -284,20 +367,38 @@ def main() -> None:
             if _is_list_knowledge_intent(question):
                 _render_knowledge_list(documents)
             else:
-                # 普通问题：沿用原有检索（top_k=3）与模型调用逻辑，保持不变
+                # 1) 先检索知识库（top_k=3），校内依据优先、只以知识库为准
                 hits = retriever.search(question, documents, top_k=3)
 
-                with st.spinner("正在检索并生成回答……"):
+                st.markdown('<div class="section-label">校内依据</div>', unsafe_allow_html=True)
+                with st.spinner("正在检索并生成校内依据……"):
                     answer, mode = llm.generate_answer(question, hits)
 
                 st.markdown(answer)
 
-                # 保留原有 API 报错友好提示，不崩溃
                 if mode == "error":
                     st.warning("大模型调用失败，已展示检索到的片段作为参考。")
 
-                # 参考来源
                 _render_sources(hits)
+
+                # 2) 赛事科普需求：再联网补充，与校内依据分区展示、来源分开
+                if _needs_web_intro(question) and web_intro_enabled:
+                    st.markdown('<div class="section-label">联网科普</div>', unsafe_allow_html=True)
+                    if not web_search.is_configured():
+                        st.info("联网科普暂不可用：未配置 BOCHA_API_KEY。")
+                    else:
+                        with st.spinner("正在联网查询赛事资料……"):
+                            comp_name = _extract_competition_name(question)
+                            result = web_search.search_competition(comp_name)
+                        if result.get("ok") and result.get("results"):
+                            intro, intro_mode = llm.generate_web_intro(question, result["results"])
+                            if intro_mode == "maas" and intro.strip():
+                                st.markdown(intro)
+                            else:
+                                st.caption("联网资料已获取，但生成科普摘要失败。")
+                            _render_web_sources(result["results"])
+                        else:
+                            st.info("联网科普暂不可用（搜索失败或无结果），已展示校内依据。")
     else:
         # 首次进入引导语
         st.markdown(

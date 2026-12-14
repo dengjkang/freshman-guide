@@ -128,3 +128,69 @@ def generate_answer(question: str, hits: List[SearchHit]) -> Tuple[str, str]:
             "请检查 .env 中的接口配置或稍后重试。",
             "error",
         )
+
+
+# 联网科普专用提示词：只依据搜索结果介绍赛事，禁止编造、禁止覆盖校内政策
+WEB_SYSTEM_PROMPT = (
+    "你是“新生向导”的赛事科普助手。只依据下面提供的“联网搜索结果”介绍该赛事，"
+    "用简明通俗的简体中文说明它是什么比赛、哪些人可以参加、比什么、有什么价值。"
+    "硬性要求："
+    "1）只使用搜索结果里明确出现的信息，绝不编造、不脑补；"
+    "2）不要用网络信息改写或覆盖学校的竞赛等级、加分、资助等认定政策，这些一律以校内文件为准；"
+    "3）不确定的信息不要写，信息不足就简短说明；"
+    "4）先给一句话结论，再补必要要点，别堆砌分点。"
+)
+
+
+def generate_web_intro(question: str, web_results: list) -> Tuple[str, str]:
+    """基于联网搜索结果生成赛事科普摘要。
+
+    返回 (文本, 模式)：
+        "maas"  正常调用大模型生成
+        "empty" 没有可用的搜索结果
+        "error" 未配置或调用失败
+    """
+    if not web_results:
+        return ("", "empty")
+
+    config = _get_config()
+    if not is_configured():
+        return ("尚未配置大模型接口，无法生成联网科普。", "error")
+
+    blocks = []
+    for i, item in enumerate(web_results, start=1):
+        blocks.append(
+            f"[来源{i}] 标题：{item.get('title', '')}\n"
+            f"链接：{item.get('url', '')}\n"
+            f"摘要：{item.get('content', '')}"
+        )
+    context = "\n\n".join(blocks)
+
+    user_prompt = (
+        "以下是该赛事的联网搜索结果：\n\n"
+        f"{context}\n\n"
+        f"用户问题：{question}\n\n"
+        "请依据以上搜索结果介绍这个赛事（是什么、参赛对象、比赛形式、价值等）；"
+        "不得编造，不得改写学校的认定政策，不确定的不要写。"
+    )
+    payload = {
+        "model": config["model"],
+        "messages": [
+            {"role": "system", "content": WEB_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.3,
+    }
+    headers = {
+        "Authorization": f"Bearer {config['api_key']}",
+        "Content-Type": "application/json",
+    }
+    try:
+        response = requests.post(
+            config["url"], headers=headers, json=payload, timeout=config["timeout"]
+        )
+        response.raise_for_status()
+        text = response.json()["choices"][0]["message"]["content"]
+        return text.strip(), "maas"
+    except Exception as exc:
+        return (f"生成联网科普失败：{exc}", "error")
