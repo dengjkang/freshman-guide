@@ -209,6 +209,45 @@ def _render_sources(hits) -> None:
     st.markdown("".join(parts), unsafe_allow_html=True)
 
 
+# “列出/显示/查看知识库（有哪些通知/文档/资料）”这类明确查询的关键词
+_LIST_STRONG = [
+    "列出知识库", "显示知识库", "查看知识库", "知识库列表", "知识库清单",
+    "知识库有哪些", "有哪些知识库", "全部知识库", "所有知识库", "知识库全部",
+]
+_LIST_WEAK = [
+    "有哪些通知", "有哪些文档", "有哪些资料", "有哪些文件",
+    "文档列表", "通知列表", "资料列表", "文件列表", "有几份文档", "有几份资料",
+]
+
+
+def _is_list_knowledge_intent(text: str) -> bool:
+    """轻量判断是否为“列出知识库”类明确查询，命中则不检索、不调模型。"""
+    q = (text or "").strip().lower().replace(" ", "")
+    if not q:
+        return False
+    if ("list" in q and "知识库" in q) or any(k in q for k in _LIST_STRONG):
+        return True
+    # 较短的问题里出现“有哪些通知/文档/资料”等才判定，避免误伤正常提问
+    return len(q) <= 12 and any(k in q for k in _LIST_WEAK)
+
+
+def _render_knowledge_list(documents) -> None:
+    """直接列出知识库全部文档：序号 + 标题 + 来源链接（不检索、不调用模型）。"""
+    st.markdown(f"当前知识库共收录 {len(documents)} 份文档：")
+    parts = ['<div class="sources">']
+    for i, doc in enumerate(documents, 1):
+        url = _extract_url(doc.source)
+        if url:
+            src = f'<a href="{url}" target="_blank" rel="noopener">原文链接</a>'
+        elif doc.source:
+            src = f'<span>{doc.source}</span>'
+        else:
+            src = '<span>—</span>'
+        parts.append(f'<div class="source-line">{i}. {doc.title}　·　{src}</div>')
+    parts.append("</div>")
+    st.markdown("".join(parts), unsafe_allow_html=True)
+
+
 def main() -> None:
     # 头部：纯文字标题 + 简短副标题，无 banner 大图
     st.markdown('<div class="app-title">新生向导 · 校园信息问答</div>', unsafe_allow_html=True)
@@ -235,28 +274,30 @@ def main() -> None:
             st.warning("请先输入问题再提交。")
             return
 
-        # 1) 检索最相关的通知片段（后端逻辑与参数保持不变）
-        hits = retriever.search(question, documents, top_k=3)
-
         # 用户提问气泡
         with st.chat_message("user", avatar="🧑‍🎓"):
             st.markdown(question)
 
         # 助手回答气泡
         with st.chat_message("assistant", avatar="🤖"):
-            # 2) 调用大模型生成回答（加载状态）
-            with st.spinner("正在检索并生成回答……"):
-                answer, mode = llm.generate_answer(question, hits)
+            # 轻量意图：明确的“列出/显示/查看知识库”类查询，直接列出全部文档（不检索、不调用模型）
+            if _is_list_knowledge_intent(question):
+                _render_knowledge_list(documents)
+            else:
+                # 普通问题：沿用原有检索（top_k=3）与模型调用逻辑，保持不变
+                hits = retriever.search(question, documents, top_k=3)
 
-            # 3) 展示回答（气泡即卡片，深底浅字，行高 1.7；用 markdown 安全渲染，保留列表与换行）
-            st.markdown(answer)
+                with st.spinner("正在检索并生成回答……"):
+                    answer, mode = llm.generate_answer(question, hits)
 
-            # 保留原有 API 报错友好提示，不崩溃
-            if mode == "error":
-                st.warning("大模型调用失败，已展示检索到的片段作为参考。")
+                st.markdown(answer)
 
-            # 4) 参考来源
-            _render_sources(hits)
+                # 保留原有 API 报错友好提示，不崩溃
+                if mode == "error":
+                    st.warning("大模型调用失败，已展示检索到的片段作为参考。")
+
+                # 参考来源
+                _render_sources(hits)
     else:
         # 首次进入引导语
         st.markdown(
