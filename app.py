@@ -7,13 +7,172 @@
     streamlit run app.py --server.address 0.0.0.0 --server.port 8501
 """
 
+import re
+
 import streamlit as st
 
 from core import llm, retriever
 
 
-# 页面基础配置
-st.set_page_config(page_title="新生向导", page_icon="🎓", layout="centered")
+# 页面基础配置（深色、居中、低调图标）
+st.set_page_config(
+    page_title="新生向导 · 校园信息问答",
+    page_icon="🏛",
+    layout="wide",
+)
+
+
+# 全局样式：深灰黑底、近白/中灰文字、单一低饱和灰蓝强调色；大量留白，克制无动效
+_CSS = """
+<style>
+:root, .stApp { color-scheme: dark; }
+
+/* 字体栈与基础文字 */
+html, body, .stApp, .stApp p, .stApp li, .stApp span, .stApp label,
+[data-testid="stMarkdownContainer"], [data-testid="stChatMessage"] {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial,
+                 "Noto Sans CJK SC", sans-serif;
+}
+
+/* 背景统一为深灰黑 */
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], .main {
+    background-color: #0e1117 !important;
+}
+
+/* 主内容最大宽度并水平居中，四周充足留白 */
+.block-container {
+    max-width: 860px !important;
+    padding: 3.4rem 1.5rem 4.5rem 1.5rem !important;
+    margin: 0 auto !important;
+}
+
+/* 隐藏 Streamlit 默认装饰：右上角 Share/星标/编辑/GitHub/三点菜单、底部 Manage app/footer/header */
+#MainMenu,
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stStatusWidget"],
+[data-testid="stHeader"],
+[data-testid="stAppDeployButton"],
+.stAppDeployButton,
+footer {
+    display: none !important;
+    visibility: hidden !important;
+}
+
+/* 标题层级 */
+h1, h2, h3, h4, h5, h6 { color: #ededed !important; font-weight: 600 !important; }
+
+/* 头部文字 */
+.app-title {
+    font-size: 1.6rem; font-weight: 600; letter-spacing: .2px;
+    color: #ededed; margin: 0 0 .5rem 0; line-height: 1.3;
+}
+.app-sub {
+    font-size: .9rem; color: #9a9a9a; line-height: 1.6;
+    margin: 0 0 2.4rem 0; font-weight: 400;
+}
+
+/* 提问卡片（表单容器） */
+[data-testid="stForm"] {
+    background: #1a1a1a !important;
+    border: 1px solid #2b2b2b !important;
+    border-radius: 6px !important;
+    padding: 1.15rem 1.2rem 1.25rem 1.2rem !important;
+    box-shadow: none !important;
+}
+
+/* 输入标签：次要灰色小字 */
+[data-testid="stWidgetLabel"] p,
+[data-testid="stTextArea"] label p {
+    color: #9a9a9a !important; font-size: .82rem !important; font-weight: 400 !important;
+}
+
+/* 多行输入框：贴近卡片底色、细边框、舒适内边距 */
+[data-testid="stTextArea"] textarea {
+    background: #141414 !important;
+    color: #e8e8e8 !important;
+    border: 1px solid #2b2b2b !important;
+    border-radius: 6px !important;
+    font-size: .95rem !important;
+    line-height: 1.6 !important;
+    padding: .75rem .85rem !important;
+}
+[data-testid="stTextArea"] textarea::placeholder { color: #6c6c6c !important; }
+[data-testid="stTextArea"] textarea:focus {
+    border-color: #4a6fa5 !important; box-shadow: none !important;
+}
+
+/* 按钮：单一低饱和灰蓝，无渐变、无夸张阴影 */
+.stFormSubmitButton button, .stButton button {
+    background: #5b7a99 !important;
+    color: #f3f6f9 !important;
+    border: 1px solid #5b7a99 !important;
+    border-radius: 6px !important;
+    font-size: .92rem !important;
+    font-weight: 500 !important;
+    letter-spacing: .3px !important;
+    padding: .5rem 1.2rem !important;
+    box-shadow: none !important;
+    transition: background .15s ease, border-color .15s ease !important;
+}
+.stFormSubmitButton button:hover, .stButton button:hover {
+    background: #4a6fa5 !important; border-color: #4a6fa5 !important;
+}
+.stFormSubmitButton button:focus, .stButton button:focus {
+    box-shadow: none !important; outline: none !important;
+}
+
+/* 轻量聊天气泡 */
+[data-testid="stChatMessage"] {
+    background: #1a1a1a !important;
+    border: 1px solid #2b2b2b !important;
+    border-radius: 6px !important;
+    padding: .7rem .9rem !important;
+    margin-bottom: .9rem !important;
+}
+[data-testid="stChatMessage"] .stMarkdown p {
+    font-size: .95rem !important; line-height: 1.7 !important; color: #e2e2e2 !important;
+    margin: .2rem 0 !important;
+}
+[data-testid="stChatMessage"] .stMarkdown ul,
+[data-testid="stChatMessage"] .stMarkdown ol { margin: .3rem 0 .3rem 1.1rem !important; }
+[data-testid="stChatMessage"] .stMarkdown li {
+    font-size: .95rem !important; line-height: 1.7 !important; color: #e2e2e2 !important;
+}
+
+/* 回答卡片 */
+.answer-card {
+    background: #141414; border: 1px solid #2b2b2b; border-radius: 6px;
+    padding: 1rem 1.15rem;
+}
+.answer-card p { font-size: .95rem; line-height: 1.7; color: #e5e5e5; margin: 0 0 .55rem 0; }
+
+/* 引用来源：小字号、灰色、链接可点击 */
+.sources { margin-top: 1.1rem; }
+.src-label {
+    display: block; font-size: .8rem; color: #8a8a8a;
+    letter-spacing: .4px; margin-bottom: .45rem;
+}
+.source-line { font-size: .8rem; color: #9a9a9a; line-height: 1.65; margin: .18rem 0; }
+.source-line a { color: #7f9db8; text-decoration: none; }
+.source-line a:hover { color: #9dbcd6; text-decoration: underline; }
+
+/* 提示/告警：与整体深色统一 */
+[data-testid="stAlert"] {
+    background: #1a1a1a !important; border: 1px solid #2b2b2b !important;
+    border-radius: 6px !important; color: #dcdcdc !important;
+}
+
+/* 首次进入引导语 */
+.guide {
+    color: #8a8a8a; font-size: .92rem; line-height: 1.7;
+    padding-top: 1.5rem; margin-top: 1.8rem; border-top: 1px solid #1e1e1e;
+}
+</style>
+"""
+
+st.markdown(_CSS, unsafe_allow_html=True)
 
 
 @st.cache_data(show_spinner=False)
@@ -22,16 +181,47 @@ def load_documents_cached():
     return retriever.load_documents()
 
 
+def _extract_url(text: str) -> str | None:
+    """从来源字段中提取合法 URL 前缀；没有则返回 None，避免生成无效链接。"""
+    match = re.match(r"^(https?://[^\s（）()【】]+)", text or "")
+    return match.group(1) if match else None
+
+
+def _render_sources(hits) -> None:
+    """渲染参考来源：小字号灰色文字，标题保留可点击链接。"""
+    if not hits:
+        st.markdown(
+            '<div class="source-line">知识库暂未收录与该问题相关的通知。</div>',
+            unsafe_allow_html=True,
+        )
+        return
+
+    parts = ['<div class="sources"><span class="src-label">参考来源</span>']
+    for hit in hits:
+        doc = hit.document
+        url = _extract_url(doc.source)
+        if url:
+            label = f'<a href="{url}" target="_blank" rel="noopener">{doc.title}</a>'
+        else:
+            label = f"<span>{doc.title}</span>"
+        parts.append(f'<div class="source-line">{label}　·　相关度 {hit.score:.2f}</div>')
+    parts.append("</div>")
+    st.markdown("".join(parts), unsafe_allow_html=True)
+
+
 def main() -> None:
-    st.title("🎓 新生向导 · 校园信息问答")
-    st.caption("输入你的问题，系统会从校园通知知识库中检索最相关的通知，并给出回答与引用来源。")
+    # 头部：纯文字标题 + 简短副标题，无 banner 大图
+    st.markdown('<div class="app-title">新生向导 · 校园信息问答</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="app-sub">面向本校新生，从校园通知知识库中检索并给出回答与引用来源。</div>',
+        unsafe_allow_html=True,
+    )
 
     documents = load_documents_cached()
     if not documents:
         st.error("知识库为空：请检查 knowledge/ 目录下是否存在 .txt 通知文件。")
         return
 
-    # 使用表单，回车或点击按钮时提交
     with st.form("ask_form"):
         question = st.text_area(
             "请输入你的问题",
@@ -45,31 +235,34 @@ def main() -> None:
             st.warning("请先输入问题再提交。")
             return
 
-        # 1) 检索最相关的通知片段
+        # 1) 检索最相关的通知片段（后端逻辑与参数保持不变）
         hits = retriever.search(question, documents, top_k=3)
 
-        # 2) 调用大模型生成回答（未配置密钥时自动进入 mock 模式）
-        with st.spinner("正在检索并生成回答……"):
-            answer, mode = llm.generate_answer(question, hits)
+        # 用户提问气泡
+        with st.chat_message("user"):
+            st.markdown(question)
 
-        # 3) 展示回答
-        st.subheader("回答")
-        st.text(answer)
+        # 助手回答气泡
+        with st.chat_message("assistant"):
+            # 2) 调用大模型生成回答（加载状态）
+            with st.spinner("正在检索并生成回答……"):
+                answer, mode = llm.generate_answer(question, hits)
 
-        if mode == "mock":
-            st.info("当前为 mock 模式：未配置大模型 API，以上回答由检索片段拼接生成。")
-        elif mode == "error":
-            st.warning("大模型调用失败，已展示检索到的片段作为参考。")
+            # 3) 展示回答（气泡即卡片，深底浅字，行高 1.7；用 markdown 安全渲染，保留列表与换行）
+            st.markdown(answer)
 
-        # 4) 展示引用的通知标题与来源链接
-        st.subheader("参考通知")
-        if hits:
-            for hit in hits:
-                doc = hit.document
-                st.markdown(f"**[{doc.title}]({doc.source})**")
-                st.caption(f"来源：{doc.source} · 相关度：{hit.score:.2f}")
-        else:
-            st.info("知识库暂未收录与该问题相关的通知。")
+            # 保留原有 API 报错友好提示，不崩溃
+            if mode == "error":
+                st.warning("大模型调用失败，已展示检索到的片段作为参考。")
+
+            # 4) 参考来源
+            _render_sources(hits)
+    else:
+        # 首次进入引导语
+        st.markdown(
+            '<div class="guide">你好，我是新生向导。可以把你在报到、资助、评奖、学科竞赛等方面的疑问告诉我。</div>',
+            unsafe_allow_html=True,
+        )
 
 
 if __name__ == "__main__":
