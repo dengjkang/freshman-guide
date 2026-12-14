@@ -239,11 +239,11 @@ def main() -> None:
         hits = retriever.search(question, documents, top_k=3)
 
         # 用户提问气泡
-        with st.chat_message("user"):
+        with st.chat_message("user", avatar="🧑‍🎓"):
             st.markdown(question)
 
         # 助手回答气泡
-        with st.chat_message("assistant"):
+        with st.chat_message("assistant", avatar="🤖"):
             # 2) 调用大模型生成回答（加载状态）
             with st.spinner("正在检索并生成回答……"):
                 answer, mode = llm.generate_answer(question, hits)
